@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>مساعد جرد الصيدلية - MSL</title>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap" rel="stylesheet">
+    
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-firestore.js"></script>
+    
+    <script src="https://unpkg.com/html5-qrcode"></script>
+
+    <style>
+        :root {
+            --primary-blue: #0d6efd;
+            --primary-green: #198754;
+            --bg-main: #f0f4f8;
+            --text-dark: #2c3e50;
+        }
+        body { 
+            font-family: 'Cairo', sans-serif; 
+            padding: 15px; 
+            background: var(--bg-main); 
+            color: var(--text-dark);
+            margin: 0;
+        }
+        .header {
+            text-align: center;
+            margin-bottom: 20px;
+        }
+        .card { 
+            background: white; 
+            padding: 20px; 
+            border-radius: 12px; 
+            margin-bottom: 20px; 
+            box-shadow: 0 4px 6px rgba(0,0,0,0.05); 
+        }
+        input, button { 
+            width: 100%; 
+            padding: 15px; 
+            margin-bottom: 15px; 
+            border-radius: 8px; 
+            box-sizing: border-box; 
+            font-family: 'Cairo', sans-serif;
+            font-size: 1rem;
+            border: 1px solid #dee2e6;
+        }
+        input:focus {
+            outline: none;
+            border-color: var(--primary-blue);
+            box-shadow: 0 0 0 3px rgba(13, 110, 253, 0.2);
+        }
+        button { 
+            background: var(--primary-blue); 
+            color: white; 
+            border: none; 
+            font-weight: bold; 
+            cursor: pointer;
+            transition: opacity 0.2s;
+        }
+        button:hover { opacity: 0.9; }
+        .btn-green { background: var(--primary-green); }
+        #reader { width: 100%; border-radius: 8px; overflow: hidden; margin-bottom: 15px; display: none; }
+        
+        /* شاشة التحميل */
+        #loader {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(255,255,255,0.9); display: flex; flex-direction: column;
+            justify-content: center; align-items: center; z-index: 1000;
+        }
+        .spinner {
+            border: 5px solid #f3f3f3; border-top: 5px solid var(--primary-blue);
+            border-radius: 50%; width: 40px; height: 40px; animation: spin 1s linear infinite;
+        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        
+        .status-badge {
+            display: inline-block; padding: 5px 10px; border-radius: 20px; font-size: 0.8rem;
+            background: #d1e7dd; color: #0f5132; margin-bottom: 10px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="loader">
+        <div class="spinner"></div>
+        <p id="loader-text" style="font-weight: bold; margin-top: 15px;">جاري الاتصال بقاعدة البيانات...</p>
+    </div>
+
+    <div class="header">
+        <h2>مساعد الجرد السريع</h2>
+        <span id="sync-status" class="status-badge">جاري جلب المخزون...</span>
+    </div>
+
+    <div class="card">
+        <button id="start-scanner-btn">📷 مسح باركود بالكاميرا</button>
+        <div id="reader"></div>
+        
+        <div style="text-align: center; margin: 10px 0; color: #6c757d;">أو</div>
+        
+        <input type="text" id="manual-search" placeholder="ابحث بالاسم أو الباركود يدوياً...">
+        <button id="search-btn">🔍 بحث</button>
+    </div>
+
+    <div id="edit-section" class="card" style="display: none; border: 2px solid var(--primary-blue);">
+        <h3 id="item-name" style="color: var(--primary-blue); margin-top: 0;">اسم المادة</h3>
+        <p style="font-size: 0.85rem; color: #6c757d; margin-top: -10px;">الباركود: <span id="item-barcode"></span></p>
+        
+        <label style="font-weight: 600; display: block; margin-bottom: 5px;">سعر البيع:</label>
+        <input type="number" id="item-price">
+        
+        <label style="font-weight: 600; display: block; margin-bottom: 5px;">الرصيد المتوفر (بالمفرد):</label>
+        <input type="number" id="item-balance">
+        
+        <button id="save-btn" class="btn-green">💾 حفظ التعديل ورفع للسحابة</button>
+        <button id="cancel-btn" style="background: #dc3545; margin-bottom: 0;">❌ إلغاء</button>
+    </div>
+
+    <script>
+        // 1. إعدادات Firebase الخاصة بك
+        const firebaseConfig = {
+            apiKey: "AIzaSyBz3BsqbCFZWdkWJUrcSs2fUedToE9ONnY",
+            authDomain: "msl-version-1.firebaseapp.com",
+            databaseURL: "https://msl-version-1-default-rtdb.europe-west1.firebasedatabase.app",
+            projectId: "msl-version-1",
+            storageBucket: "msl-version-1.firebasestorage.app",
+            messagingSenderId: "744911437593",
+            appId: "1:744911437593:web:a4d5d6e9f57395dc700f88",
+            measurementId: "G-RDVXBXWQPQ"
+        };
+
+        // تهيئة Firebase
+        if (!firebase.apps.length) {
+            firebase.initializeApp(firebaseConfig);
+        }
+        const db = firebase.firestore();
+
+        let currentInventory = [];
+        let currentItemIndex = -1;
+        const html5QrCode = new Html5Qrcode("reader");
+
+        // 2. دالة جلب آخر نسخة احتياطية من السحابة
+        async function fetchLatestInventory() {
+            try {
+                // نبحث في النسخ اليدوية (نفس المكان الذي يقرأ منه النظام الرئيسي)
+                const snapshot = await db.collection('inventoryBackups')
+                                         .doc('user')
+                                         .collection('manual_backups')
+                                         .orderBy('timestamp', 'desc')
+                                         .limit(1)
+                                         .get();
+                
+                if (!snapshot.empty) {
+                    const data = snapshot.docs[0].data();
+                    currentInventory = JSON.parse(data.inventory);
+                    document.getElementById('sync-status').textContent = `✅ متزامن (${currentInventory.length} مادة)`;
+                    document.getElementById('loader').style.display = 'none';
+                } else {
+                    document.getElementById('sync-status').textContent = "⚠️ لا توجد نسخة سحابية";
+                    document.getElementById('sync-status').style.background = "#fff3cd";
+                    document.getElementById('sync-status').style.color = "#856404";
+                    document.getElementById('loader').style.display = 'none';
+                    alert("يرجى رفع نسخة احتياطية يدوية من الكمبيوتر أولاً!");
+                }
+            } catch (error) {
+                console.error("خطأ في جلب البيانات:", error);
+                document.getElementById('sync-status').textContent = "❌ خطأ في الاتصال";
+                document.getElementById('loader').style.display = 'none';
+                alert("حدث خطأ أثناء الاتصال بقاعدة البيانات. تحقق من الإنترنت.");
+            }
+        }
+
+        // 3. إعداد كاميرا الباركود
+        document.getElementById('start-scanner-btn').addEventListener('click', () => {
+            const readerDiv = document.getElementById('reader');
+            if (readerDiv.style.display === 'block') {
+                html5QrCode.stop().then(() => { readerDiv.style.display = 'none'; });
+                return;
+            }
+            
+            readerDiv.style.display = 'block';
+            html5QrCode.start(
+                { facingMode: "environment" }, // استخدام الكاميرا الخلفية
+                { fps: 10, qrbox: { width: 250, height: 100 } },
+                (decodedText) => {
+                    // عند نجاح القراءة
+                    html5QrCode.stop();
+                    readerDiv.style.display = 'none';
+                    
+                    // تشغيل صوت تنبيه صغير (اختياري)
+                    if(navigator.vibrate) navigator.vibrate(100); 
+                    
+                    document.getElementById('manual-search').value = decodedText;
+                    searchItem(decodedText);
+                },
+                (errorMessage) => { /* تجاهل أخطاء القراءة المستمرة */ }
+            ).catch(err => {
+                alert("لم نتمكن من الوصول للكاميرا. يرجى التأكد من إعطاء الصلاحيات.");
+                readerDiv.style.display = 'none';
+            });
+        });
+
+        // 4. دالة البحث
+        function searchItem(query) {
+            query = query.trim().toLowerCase();
+            if (!query) return;
+
+            currentItemIndex = currentInventory.findIndex(item => 
+                item.barcode === query || item.name.toLowerCase().includes(query)
+            );
+            
+            if (currentItemIndex > -1) {
+                const item = currentInventory[currentItemIndex];
+                document.getElementById('item-name').innerText = item.name;
+                document.getElementById('item-barcode').innerText = item.barcode;
+                document.getElementById('item-price').value = item.price;
+                document.getElementById('item-balance').value = item.singlesBalance;
+                
+                document.getElementById('edit-section').style.display = 'block';
+                // التمرير للأسفل لرؤية قسم التعديل
+                window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+            } else {
+                alert("لم يتم العثور على المادة!");
+                document.getElementById('edit-section').style.display = 'none';
+            }
+        }
+
+        document.getElementById('search-btn').addEventListener('click', () => {
+            searchItem(document.getElementById('manual-search').value);
+        });
+
+        document.getElementById('cancel-btn').addEventListener('click', () => {
+            document.getElementById('edit-section').style.display = 'none';
+            document.getElementById('manual-search').value = '';
+            currentItemIndex = -1;
+        });
+
+        // 5. حفظ التعديل ورفع نسخة جديدة للسحابة
+        document.getElementById('save-btn').addEventListener('click', async () => {
+            if (currentItemIndex === -1) return;
+
+            const loader = document.getElementById('loader');
+            const loaderText = document.getElementById('loader-text');
+            
+            loaderText.textContent = "جاري رفع التعديلات للسحابة...";
+            loader.style.display = 'flex';
+
+            // تحديث البيانات في المصفوفة
+            currentInventory[currentItemIndex].price = document.getElementById('item-price').value.toString();
+            currentInventory[currentItemIndex].singlesBalance = document.getElementById('item-balance').value.toString();
+
+            // تجهيز النسخة لرفعها (تأخذ نفس مسار النسخ اليدوية في النظام الرئيسي)
+            const backupData = {
+                name: `تحديث من الهاتف (${document.getElementById('item-name').innerText})`,
+                timestamp: new Date(),
+                itemCount: currentInventory.length,
+                inventory: JSON.stringify(currentInventory)
+            };
+
+            try {
+                // رفع كنسخة يدوية جديدة
+                await db.collection('inventoryBackups')
+                        .doc('user')
+                        .collection('manual_backups')
+                        .doc(`${Date.now()}`)
+                        .set(backupData);
+                        
+                loader.style.display = 'none';
+                alert("تم تحديث المادة بنجاح ورفعها للسحابة! يمكنك الآن مزامنتها من الكمبيوتر.");
+                
+                document.getElementById('edit-section').style.display = 'none';
+                document.getElementById('manual-search').value = '';
+                
+            } catch (error) {
+                console.error("Error saving:", error);
+                loader.style.display = 'none';
+                alert(`حدث خطأ أثناء الرفع! تأكد من الاتصال بالإنترنت. حجم البيانات قد يكون كبيراً.`);
+            }
+        });
+
+        // تشغيل جلب البيانات عند فتح التطبيق
+        window.onload = fetchLatestInventory;
+    </script>
+</body>
+</html>
